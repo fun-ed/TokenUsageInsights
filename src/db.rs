@@ -405,6 +405,7 @@ const LEGACY_GROK_PARSER_MIGRATION_KEYS: &[&str] = &[
 /// rows with per-call, per-agent rows (same `source_kind`, distinct
 /// `import_source_id` namespace) from events.jsonl and session-store.db.
 const COPILOT_CLI_SOURCE_KIND: &str = "copilot-cli";
+pub(crate) const VSCODE_AGENT_HOST_OWNER_PREFIX: &str = "vscode-agent-host-owner:";
 
 /// `sync_state.filename` key prefix for the Copilot CLI agent reconciliation
 /// cursor. The full cursor filename is
@@ -509,7 +510,7 @@ impl InitialUserPromptSelector {
     }
 }
 
-fn hash_fnv1a_64(input: &str) -> u64 {
+pub(crate) fn hash_fnv1a_64(input: &str) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in input.as_bytes() {
         hash ^= *byte as u64;
@@ -707,7 +708,7 @@ pub fn get_claude_sources() -> Vec<ClaudeSource> {
     claude_sources_with(config.additional(crate::config::Harness::Claude))
 }
 
-fn claude_sources_with(additional: &[PathBuf]) -> Vec<ClaudeSource> {
+pub(crate) fn claude_sources_with(additional: &[PathBuf]) -> Vec<ClaudeSource> {
     let default_dir = get_claude_dir();
     let mut sources = vec![ClaudeSource {
         label: "Default".to_string(),
@@ -754,11 +755,11 @@ fn additional_source_dirs<'a>(
     existing: impl Iterator<Item = &'a Path>,
     additional: &[PathBuf],
 ) -> Vec<PathBuf> {
-    let existing: HashSet<PathBuf> = existing.map(crate::config::absolute_root).collect();
+    let mut existing: HashSet<PathBuf> = existing.map(crate::config::absolute_root).collect();
     additional
         .iter()
         .map(|dir| crate::config::absolute_root(dir))
-        .filter(|dir| !existing.contains(dir))
+        .filter(|dir| existing.insert(dir.clone()))
         .collect()
 }
 
@@ -872,7 +873,7 @@ pub fn get_omp_sources() -> Vec<OmpSource> {
     omp_sources_with(config.additional(crate::config::Harness::Omp))
 }
 
-fn omp_sources_with(additional: &[PathBuf]) -> Vec<OmpSource> {
+pub(crate) fn omp_sources_with(additional: &[PathBuf]) -> Vec<OmpSource> {
     let profiles_dir = if std::env::var_os("OMP_DIR").is_none() {
         dirs::home_dir().map(|home| home.join(".omp").join("profiles"))
     } else {
@@ -3632,6 +3633,44 @@ pub(crate) fn get_usage_source_directory(
         .transpose()
 }
 
+type RegisteredUsageSource = (String, String, String, PathBuf);
+
+/// 列出所有已登錄的來源目錄，供 `sources` 診斷與 `reset --source-dir` 使用。
+///
+/// 回傳 `(assistant_type, source_kind, source_dir_key, 實際目錄)`。`source_dir_key`
+/// 必須原樣保留：各 collector 產生 key 的方式不同（Antigravity 用 `absolute_root`、
+/// Copilot App 用 `canonicalize`），自行重算可能得到不同的 hex。
+pub(crate) fn list_usage_source_directories(
+    conn: &Connection,
+) -> Result<Vec<RegisteredUsageSource>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT assistant_type, source_kind, source_dir_key, dir_path
+             FROM usage_source_directories
+             ORDER BY assistant_type, source_kind, source_dir_key",
+        )
+        .map_err(|error| format!("查詢使用量來源目錄失敗: {error}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+            ))
+        })
+        .map_err(|error| format!("查詢使用量來源目錄失敗: {error}"))?;
+    let mut directories = Vec::new();
+    for row in rows {
+        let (assistant, kind, key, encoded) =
+            row.map_err(|error| format!("讀取使用量來源目錄失敗: {error}"))?;
+        let directory = decode_registered_path(encoded)
+            .ok_or_else(|| "已登錄的使用量來源目錄格式無效".to_string())?;
+        directories.push((assistant, kind, key, directory));
+    }
+    Ok(directories)
+}
+
 #[cfg(unix)]
 fn encode_registered_path(path: &Path) -> Vec<u8> {
     use std::os::unix::ffi::OsStrExt;
@@ -5970,7 +6009,17 @@ fn replace_copilot_call_rows(
         .query(params![session_id, kind, app])
         .map_err(|e| e.to_string())?;
     let mut owned_ids = Vec::new();
-    let mut assistant = "copilot";
+    let was_vscode = !app
+        && tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_state WHERE filename = ?)",
+                [format!(
+                    "{VSCODE_AGENT_HOST_OWNER_PREFIX}{source_key}:{session_id}"
+                )],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?;
+    let mut assistant = if was_vscode { "vscode" } else { "copilot" };
     let mut hook_sum = None;
     let mut hook_max = 0i64;
     let mut previous_total = 0i64;
@@ -6250,6 +6299,7 @@ fn replace_copilot_call_rows(
                     ?, ?, ?
                 )").map_err(|e| e.to_string())?;
     // Insert one row for every reconciled call.
+    let mut inserted = 0;
     for (row, call_identity) in agent_rows.iter().zip(&identity_index.call_hashes) {
         let timestamp = &row.ts;
         let date_str = timestamp.get(..10).unwrap_or(&row.ts).to_string();
@@ -6341,7 +6391,16 @@ fn replace_copilot_call_rows(
             agent_nickname,
             agent_role,
         ]);
-        insert_res.map_err(|e| format!("寫入 Copilot CLI 逐筆用量失敗: {e}"))?;
+        inserted += insert_res.map_err(|e| format!("寫入 Copilot CLI 逐筆用量失敗: {e}"))?;
+    }
+    if was_vscode && inserted > 0 {
+        tx.execute(
+            "DELETE FROM sync_state WHERE filename = ?",
+            [format!(
+                "{VSCODE_AGENT_HOST_OWNER_PREFIX}{source_key}:{session_id}"
+            )],
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -8139,15 +8198,27 @@ pub fn sync_usage_logs_with_cancel(
     should_cancel: &(dyn Fn() -> bool + Sync),
 ) -> Result<(), String> {
     let config = crate::config::SourceConfig::load()?;
-    sync_configured_sources_with_cancel(conn, &config, should_cancel)
+    sync_configured_sources_with_cancel(conn, &config, None, should_cancel)
+}
+
+pub(crate) fn sync_usage_logs_after_reset(
+    conn: &mut Connection,
+    assistants: Option<&[String]>,
+) -> Result<(), String> {
+    let config = crate::config::SourceConfig::load()?;
+    sync_configured_sources_with_cancel(conn, &config, assistants, &|| false)
 }
 
 fn sync_configured_sources_with_cancel(
     conn: &mut Connection,
     config: &crate::config::SourceConfig,
+    assistants: Option<&[String]>,
     should_cancel: &(dyn Fn() -> bool + Sync),
 ) -> Result<(), String> {
     use crate::config::Harness;
+    let includes = |name: &str| assistants.is_none_or(|ids| ids.iter().any(|id| id == name));
+    let copilot = includes("copilot");
+    let sdk = copilot || includes("vscode");
     let mut vscode_agent_sessions = HashSet::new();
     // Preserve collector order: Cursor metadata first; Copilot hook/App rows
     // before CLI reconciliation, and Antigravity CLI before its App so the
@@ -8172,13 +8243,38 @@ fn sync_configured_sources_with_cancel(
         if should_cancel() {
             return Ok(());
         }
-        let roots = config.roots(harness);
+        let selected = match harness {
+            Harness::Antigravity | Harness::AntigravityApp => includes("antigravity"),
+            Harness::Copilot => copilot,
+            Harness::CopilotApp | Harness::Vscode => sdk,
+            Harness::Codex => includes("codex"),
+            Harness::Claude => includes("claude"),
+            Harness::Cursor => includes("cursor"),
+            Harness::Grok => includes("grok"),
+            Harness::Pi => includes("pi"),
+            Harness::Omp => includes("omp"),
+            Harness::Muse => includes("muse"),
+            Harness::Mcode => includes("mcode"),
+            Harness::Devin => includes("devin"),
+        };
+        if !selected {
+            continue;
+        }
+        let roots = if harness == Harness::CopilotApp && !copilot {
+            Vec::new()
+        } else {
+            config.roots(harness)
+        };
         if harness == Harness::Vscode {
             let workspace_roots = crate::vscode::workspace_storage_roots(&roots);
-            if let Err(error) =
-                sync_vscode_chat_sessions_from_with_cancel(conn, &workspace_roots, should_cancel)
-            {
-                eprintln!("❌ 同步 VS Code Copilot 失敗: {error}");
+            if copilot {
+                if let Err(error) = sync_vscode_chat_sessions_from_with_cancel(
+                    conn,
+                    &workspace_roots,
+                    should_cancel,
+                ) {
+                    eprintln!("❌ 同步 VS Code Copilot 失敗: {error}");
+                }
             }
             for catalog in
                 crate::vscode::agent_host_catalogs(&workspace_roots).filter(|p| p.is_file())
@@ -8301,11 +8397,13 @@ fn sync_configured_sources_with_cancel(
                 Ok(_) => {}
                 Err(error) => eprintln!("❌ 無法重新歸屬 VS Code Agent 會話: {error}"),
             }
-            let changes_before = sqlite_total_changes(conn);
-            if let Err(error) = backfill_copilot_cwd(conn) {
-                eprintln!("❌ 補填 Copilot CWD 失敗: {error}");
-            } else if sqlite_total_changes(conn) > changes_before {
-                bump_sync_data_revision();
+            if copilot {
+                let changes_before = sqlite_total_changes(conn);
+                if let Err(error) = backfill_copilot_cwd(conn) {
+                    eprintln!("❌ 補填 Copilot CWD 失敗: {error}");
+                } else if sqlite_total_changes(conn) > changes_before {
+                    bump_sync_data_revision();
+                }
             }
         }
     }

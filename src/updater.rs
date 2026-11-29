@@ -35,7 +35,10 @@ pub enum ShutdownReason {
 }
 
 #[cfg(unix)]
-fn is_process_alive(pid: u32) -> bool {
+pub(crate) fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 || pid > libc::pid_t::MAX as u32 {
+        return false;
+    }
     let res = unsafe { libc::kill(pid as libc::pid_t, 0) };
     if res == 0 {
         true
@@ -515,6 +518,8 @@ fn is_cli_subcommand(arg: &str) -> bool {
         "export"
             | "export-all"
             | "import"
+            | "sources"
+            | "reset"
             | "update"
             | "--update"
             | "-u"
@@ -947,7 +952,7 @@ pub fn load_update_config() -> (Option<bool>, Option<i64>) {
 }
 
 #[cfg(unix)]
-fn try_lock_file_exclusive(file: &fs::File) -> Result<bool, std::io::Error> {
+pub(crate) fn try_lock_file_exclusive(file: &fs::File) -> Result<bool, std::io::Error> {
     use std::os::unix::io::AsRawFd;
     let res = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if res == 0 {
@@ -5047,6 +5052,8 @@ update_check_interval: 5 # check every 5 days
         assert!(is_cli_subcommand("export"));
         assert!(is_cli_subcommand("export-all"));
         assert!(is_cli_subcommand("import"));
+        assert!(is_cli_subcommand("sources"));
+        assert!(is_cli_subcommand("reset"));
         assert!(is_cli_subcommand("update"));
         assert!(is_cli_subcommand("--update"));
         assert!(is_cli_subcommand("-u"));

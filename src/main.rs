@@ -25,6 +25,7 @@ mod devin;
 mod grok;
 mod handlers;
 mod integrations;
+mod maintenance;
 mod mcode;
 mod muse;
 mod omp;
@@ -245,6 +246,11 @@ async fn main() {
     if let Some(code) = cli::run(&std::env::args().collect::<Vec<_>>()).await {
         std::process::exit(code);
     }
+
+    let runtime_lock = maintenance::lock_runtime().unwrap_or_else(|error| {
+        eprintln!("❌ 無法鎖定用量資料目錄: {error}");
+        std::process::exit(1);
+    });
 
     // 看板服務啟動前優先檢查並執行本機交易救援（若先前更新意外中斷）
     updater::perform_startup_recovery().await;
@@ -511,6 +517,7 @@ async fn main() {
     usage_sync_task.shutdown().await;
 
     drop(pid_guard);
+    drop(runtime_lock);
 
     let shutdown_reason = shutdown_reason_task
         .await

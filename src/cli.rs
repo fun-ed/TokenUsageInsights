@@ -1,14 +1,12 @@
 use crate::blob_export;
-use crate::db;
+use crate::{db, maintenance};
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
 const EXPORT_VERSION: u8 = 1;
-const HELP_TEXT: &str = r#"Token 戰情室：看板、使用量匯入 / 匯出與自我更新
-
-用法:
+const HELP_TEXT: &str = r#"用法:
   token-usage-insights [子命令] [參數]
   不帶參數時啟動看板；HOST 預設 0.0.0.0，PORT 預設 3003。
   INSIGHTS_DIR 可指定資料庫目錄。
@@ -21,6 +19,8 @@ const HELP_TEXT: &str = r#"Token 戰情室：看板、使用量匯入 / 匯出�
   export      匯出指定日、月或年的資料為 JSON
   export-all  匯出資料庫中所有 Agent、所有日期的使用量記錄；--out 可明確指定 Azure SAS URL 上傳
   import      匯入 JSON 檔內的所有資料；遠端下載須明確使用 --url <https-url>
+  sources     列出資料庫內的 Agent 來源與目前設定
+  reset       清除指定 Agent 的同步游標或用量資料
 
 更新:
   token-usage-insights update [參數]
@@ -30,18 +30,18 @@ const HELP_TEXT: &str = r#"Token 戰情室：看板、使用量匯入 / 匯出�
   token-usage-insights update
   token-usage-insights update --check
   token-usage-insights update --force
-  token-usage-insights update --target-version v1.0.0
+  token-usage-insights update --target-version v10.0.36
 
 參數:
   -c, --check                 僅檢查是否有新版本，不進行下載與安裝
   -f, --force                 強制重新下載並覆蓋現有安裝（即使已是最新版本）
-  -v, --target-version <TAG>  指定安裝特定版本標籤（例如 v1.0.0）
+  -v, --target-version <TAG>  指定安裝特定版本標籤（例如 v10.0.36）
 
 共用參數:
   --agent <name>      助理名稱: antigravity / copilot / vscode / codex / claude / cursor / grok / pi / omp / muse / mcode / devin
                      亦可使用 claude-code / claude_code / claudecode（會正規化為 claude），
                      或以 minimax-code / minimax_code / mcode 指定 MiniMax Code
-                     或以 devin-cli / devin_cli / devin 指定 Devin CLI
+                     或以 devin-cli / devin_cli / devin 指定 Devin CLI；其他既有別名如 oh-my-pi、grok-build 亦可使用
 
 匯出:
   token-usage-insights export --agent <name> --date YYYY[-MM[-DD]] --out <path>
@@ -56,6 +56,59 @@ const HELP_TEXT: &str = r#"Token 戰情室：看板、使用量匯入 / 匯出�
   例如:
   token-usage-insights import --file all-usage.json
   token-usage-insights import --url 'https://<account>.blob.core.windows.net/<container>/<file>.json?<SAS>'
+
+來源維護:
+  token-usage-insights sources [--agent <name>]... [--verbose]
+  token-usage-insights reset --agent <name> [--mode cache|rows|all] [--dry-run]
+  token-usage-insights reset --all-agents --mode rows --yes
+
+設定檔 (config.yaml):
+  位置: 依序搜尋 <INSIGHTS_DIR>/config.yaml、~/.token-usage-insights/config.yaml、
+        目前工作目錄的 config.yaml。
+        只讀取第一份存在的檔案；檔名必須是 config.yaml
+        （名為 config.yml 的檔案不會被讀取）。
+
+  可用設定:
+    auto_update: true             啟動看板時自動檢查更新
+    update_check_interval: 1      自動檢查更新的間隔（天）
+    additional_sources:           追加掃描的資料根目錄，可跨電腦集中分析
+      <agent>: [<路徑>, ...]      可用 agent: antigravity / antigravity_app /
+                                  copilot / copilot_app / codex / claude / cursor /
+                                  grok / pi / omp / muse / mcode / vscode / devin
+    pricing:                      pricing.csv 未收錄模型的價格
+      models:
+        # 別名：等同該模型的完整價格規則（含長上下文分段與快取寫入）
+        <模型名>: '<既有模型>'
+        # 直接指定單價（每 1M tokens 的美金金額）
+        <模型名>:
+          input: 0.20            必填
+          cache_input: 0.02      選填，預設 0
+          output: 0.80           必填（0 表示免費，可用來消除警告）
+
+  範例:
+    # ~/.token-usage-insights/config.yaml
+    auto_update: true
+    update_check_interval: 1
+    additional_sources:
+      codex: ['~/work-codex', '~/Cloud Drive/laptop/.codex']
+    pricing:
+      models:
+        duotify-dev: 'GPT-5.5'
+        qwen3-coder-local:
+          input: 0.20
+          cache_input: 0.02
+          output: 0.80
+
+  說明:
+    - 更新設定的優先順序: 命令列旗標 > 環境變數
+      （TOKEN_USAGE_INSIGHTS_AUTO_UPDATE、TOKEN_USAGE_INSIGHTS_UPDATE_INTERVAL_HOURS）
+      > config.yaml > 預設值
+    - additional_sources 與 pricing 只能透過 config.yaml 設定
+    - 來源設定在每次同步時重新讀取，格式錯誤會記錄於日誌
+    - 模型名稱比對忽略大小寫與符號；別名採子字串比對，較長的鍵優先
+    - 啟動日誌會列出實際載入的 additional_sources 與自訂模型價格
+    - 完整說明: https://github.com/fun-ed/TokenUsageInsights#additional-sources-multiple-homes-and-computers
+
 注意:
   - 若未指定 export 的 --out，會直接輸出到 stdout
   - export-all 只有在 --out 明確提供 HTTPS SAS URL 時才上傳；一般 --out 仍是本機檔案
@@ -214,6 +267,8 @@ pub(crate) async fn run(args: &[String]) -> Option<i32> {
         "export" => run_export(&subcmd_args[1..]),
         "export-all" => run_export_all(&subcmd_args[1..]).await,
         "import" => run_import(&subcmd_args[1..]).await,
+        "sources" => run_sources(&subcmd_args[1..]),
+        "reset" => run_reset(&subcmd_args[1..]),
         "update" | "--update" | "-u" => run_update_cli(&subcmd_args[1..]).await,
         "-V" | "--version" | "version" => {
             println!("token-usage-insights {}", env!("CARGO_PKG_VERSION"));
@@ -229,6 +284,395 @@ pub(crate) async fn run(args: &[String]) -> Option<i32> {
             2
         }
     })
+}
+
+/// `--agent` / `--all-agents` 解析結果。`None` 代表全部 Agent。
+///
+/// `default_all` 讓唯讀的 `sources` 在沒有參數時掃描全部；破壞性的 `reset`
+/// 則一律要求明確指定範圍。
+fn resolve_agent_scope(
+    assistants: Vec<String>,
+    all_agents: bool,
+    default_all: bool,
+) -> Result<Option<Vec<String>>, String> {
+    if all_agents && !assistants.is_empty() {
+        return Err("--agent 與 --all-agents 不可同時使用".to_string());
+    }
+    if all_agents || (default_all && assistants.is_empty()) {
+        return Ok(None);
+    }
+    if assistants.is_empty() {
+        return Err("需要 --agent <name> 或 --all-agents".to_string());
+    }
+    let mut normalized: Vec<String> = Vec::new();
+    for name in assistants {
+        let name = normalize_assistant_name(&name);
+        if !is_supported_assistant(&name) {
+            return Err(format!("不支援的助理類型: {name}"));
+        }
+        if !normalized.iter().any(|existing| existing == &name) {
+            normalized.push(name);
+        }
+    }
+    Ok(Some(normalized))
+}
+
+fn print_sources_help() {
+    print_version_banner();
+    println!(
+        r#"sources usage:
+  token-usage-insights sources [--agent <name>]... [--all-agents] [--verbose]
+
+唯讀診斷：列出各 Agent 的來源根目錄、筆數、session 數，以及該目錄是否仍存在、
+是否仍在目前的設定中。不會修改任何資料。
+
+參數:
+  --agent <name>    只列出指定 Agent（可重複）
+  --all-agents      列出全部 Agent（預設）
+  --verbose         額外列出「未設定路徑」的目錄明細（最多 20 個）
+  --help, -h        顯示此說明
+
+路徑換過之後，舊根目錄的列會顯示 Configured=no，新根目錄即使還沒有資料也會列出
+0 筆，用來確認新路徑是否已被讀到。
+"#
+    );
+}
+
+fn print_reset_help() {
+    print_version_banner();
+    println!(
+        r#"reset usage:
+  token-usage-insights reset --agent <name>... | --all-agents [參數]
+
+重置本機快取。依模式決定刪除範圍，重置後預設會重新掃描來源並重建搜尋索引。
+
+模式:
+  --mode cache    （預設）只清逐字稿同步游標後重建，不刪任何列。
+                  hook 游標（usage-YYYY-MM-DD.jsonl）會保留，避免重讀每日聚合
+                  造成重複計算。適合更換資料來源路徑後修復舊會話明細。
+  --mode rows     刪除本機收集的列，保留匯入的資料與匯入批次。
+  --mode all      連匯入的列與匯入批次一起刪除。
+
+參數:
+  --agent <name>       助理名稱（可重複），支援 claude-code 等既有別名
+  --all-agents         套用到全部 Agent
+  --source-dir <path>  只搭配 --mode rows；只刪除該目錄下的殘留列。
+                       若該目錄沒有對應的已登錄來源，必須同時指定 --agent。
+  --dry-run            只計算並印出報告，不寫入任何變更（不需要 --yes）
+  --yes, -y            rows / all 模式必須加上才執行
+  --no-sync            只刪除，不重新掃描來源與重建搜尋索引
+  --force              看板服務仍在執行時仍要重置（看板會短暫顯示不完整資料）
+  --help, -h           顯示此說明
+
+任何模式都會保留 `migration:%` 一次性遷移閘門。執行 rows / all 前建議先備份
+token_usage_insights.db（含 -wal、-shm）。
+"#
+    );
+}
+
+fn print_sources(
+    rows: &[maintenance::SourceUsageRow],
+    unconfigured: &[maintenance::UnconfiguredBucket],
+    verbose: bool,
+) {
+    println!(
+        "{:<12} {:<18} {:<44} {:>6} {:>9}  {:<7} {:<10} Registered",
+        "Agent", "Source", "Root", "Rows", "Sessions", "Exists", "Configured",
+    );
+    for row in rows {
+        println!(
+            "{:<12} {:<18} {:<44} {:>6} {:>9}  {:<7} {:<10} {}",
+            row.assistant,
+            row.source_kind,
+            row.label,
+            row.rows,
+            row.sessions,
+            if row.exists { "yes" } else { "no" },
+            if row.configured { "yes" } else { "no" },
+            if row.registered { "yes" } else { "no" },
+        );
+    }
+
+    if unconfigured.is_empty() {
+        return;
+    }
+    println!();
+    println!("未設定路徑（逐字稿不在任何已設定根目錄下，仍會計入用量）：");
+    for bucket in unconfigured {
+        if verbose {
+            println!(
+                "  {:<12} {} 個目錄 / {} 筆列",
+                bucket.assistant,
+                bucket.dirs.len(),
+                bucket.rows
+            );
+            for (dir, rows) in bucket.dirs.iter().take(20) {
+                println!("    {:>6}  {}", rows, dir.display());
+            }
+            if bucket.dirs.len() > 20 {
+                println!("    …另有 {} 個目錄未列出", bucket.dirs.len() - 20);
+            }
+        } else {
+            println!(
+                "  {:<12} {} 個目錄 / {} 筆列（加上 --verbose 列出）",
+                bucket.assistant,
+                bucket.dirs.len(),
+                bucket.rows
+            );
+        }
+    }
+}
+
+fn run_sources(args: &[String]) -> i32 {
+    if has_help(args) {
+        print_sources_help();
+        return 0;
+    }
+
+    let mut assistants = Vec::new();
+    let mut all_agents = false;
+    let mut verbose = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--agent" => assistants.push(next_flag_value(args, &mut i, "agent")),
+            "--all-agents" => all_agents = true,
+            "--verbose" => verbose = true,
+            arg => {
+                eprintln!("未知參數: {arg}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    let scope = match resolve_agent_scope(assistants, all_agents, true) {
+        Ok(scope) => scope,
+        Err(err) => {
+            eprintln!("{err}");
+            return 2;
+        }
+    };
+
+    let conn = match maintenance::open_readonly_db() {
+        Ok(conn) => conn,
+        Err(err) => {
+            eprintln!("開啟唯讀資料庫失敗: {err}");
+            return 1;
+        }
+    };
+
+    let (rows, unconfigured) = match maintenance::list_sources(&conn, scope.as_deref()) {
+        Ok(listing) => listing,
+        Err(err) => {
+            eprintln!("讀取來源資訊失敗: {err}");
+            return 1;
+        }
+    };
+    print_sources(&rows, &unconfigured, verbose);
+    0
+}
+
+fn run_reset(args: &[String]) -> i32 {
+    if has_help(args) {
+        print_reset_help();
+        return 0;
+    }
+
+    let mut assistants = Vec::new();
+    let mut all_agents = false;
+    let mut mode_arg = None::<String>;
+    let mut source_dir = None::<String>;
+    let mut dry_run = false;
+    let mut yes = false;
+    let mut no_sync = false;
+    let mut force = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--agent" => assistants.push(next_flag_value(args, &mut i, "agent")),
+            "--all-agents" => all_agents = true,
+            "--mode" => mode_arg = Some(next_flag_value(args, &mut i, "mode")),
+            "--source-dir" => source_dir = Some(next_flag_value(args, &mut i, "source-dir")),
+            "--dry-run" => dry_run = true,
+            "--yes" | "-y" => yes = true,
+            "--no-sync" => no_sync = true,
+            "--force" => force = true,
+            arg => {
+                eprintln!("未知參數: {arg}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    let scope_assistants = match resolve_agent_scope(assistants, all_agents, false) {
+        Ok(scope) => scope,
+        Err(err) => {
+            eprintln!("{err}");
+            return 2;
+        }
+    };
+
+    let mode = match mode_arg {
+        Some(value) => match maintenance::ResetMode::parse(&value) {
+            Some(mode) => mode,
+            None => {
+                eprintln!("--mode 只接受 cache / rows / all（目前為 {value}）");
+                return 2;
+            }
+        },
+        None => maintenance::ResetMode::Cache,
+    };
+    let source_dir = source_dir.map(|path| crate::paths::expand_common_prefix(PathBuf::from(path)));
+    if source_dir.is_some() && mode != maintenance::ResetMode::Rows {
+        eprintln!(
+            "--source-dir 只能搭配 --mode rows（目前為 --mode {}）",
+            mode.as_str()
+        );
+        return 2;
+    }
+    // 試跑不會寫入，因此不需要額外確認。
+    if mode.deletes_rows() && !yes && !dry_run {
+        eprintln!(
+            "--mode {} 會刪除資料，請加上 --yes 確認（可先用 --dry-run 檢查）",
+            mode.as_str()
+        );
+        return 2;
+    }
+
+    if let Some(dir) = source_dir.as_deref().filter(|_| scope_assistants.is_none()) {
+        match maintenance::open_readonly_db()
+            .and_then(|conn| maintenance::source_dir_is_registered(&conn, dir))
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                eprintln!(
+                    "找不到與 {} 對應的已登錄來源目錄，請同時指定 --agent <name>",
+                    dir.display()
+                );
+                return 2;
+            }
+            Err(err) => {
+                eprintln!("讀取來源目錄失敗: {err}");
+                return 1;
+            }
+        }
+    }
+
+    if !dry_run && !force {
+        if let Some(pid) = maintenance::running_server_pid() {
+            eprintln!(
+                "偵測到看板服務仍在執行（PID {pid}）。請先停止服務，或加上 --force 強制繼續。"
+            );
+            return 1;
+        }
+    }
+    let _runtime_lock = if dry_run {
+        None
+    } else {
+        match maintenance::lock_runtime() {
+            Ok(lock) => Some(lock),
+            Err(err) if force => {
+                eprintln!("{err}，以 --force 繼續重置");
+                None
+            }
+            Err(err) => {
+                eprintln!("{err}。請先停止服務，或加上 --force 強制繼續。");
+                return 1;
+            }
+        }
+    };
+    let connection = if dry_run {
+        maintenance::open_readonly_db()
+    } else {
+        maintenance::open_reset_db()
+    };
+    let mut conn = match connection {
+        Ok(conn) => conn,
+        Err(err) => {
+            eprintln!("開啟資料庫失敗: {err}");
+            return 1;
+        }
+    };
+
+    let scope = maintenance::ResetScope {
+        assistants: scope_assistants,
+        source_dir,
+    };
+    let report = match maintenance::reset_cached_usage(&mut conn, mode, &scope, dry_run) {
+        Ok(report) => report,
+        Err(err) => {
+            eprintln!("重置快取失敗: {err}");
+            return 1;
+        }
+    };
+
+    let mut rebuilt = false;
+    if !dry_run && !no_sync {
+        match db::sync_usage_logs_after_reset(&mut conn, scope.assistants.as_deref()) {
+            Ok(()) => rebuilt = true,
+            Err(err) => {
+                eprintln!("⚠️ 重新掃描來源失敗: {err}");
+                eprintln!("   游標已清空，下次看板同步仍會重試；可用 sources 確認來源是否還存在。");
+            }
+        }
+        if let Err(err) = crate::session_search::sync_search_index_with_cancel(&conn, &|| false) {
+            rebuilt = false;
+            eprintln!("⚠️ 重建搜尋索引失敗: {err}");
+        }
+    }
+
+    let scope_label = match &scope.assistants {
+        None => "全部 Agent".to_string(),
+        Some(list) => list.join(", "),
+    };
+    let dir_label = scope
+        .source_dir
+        .as_ref()
+        .map(|dir| format!("，來源目錄 {}", dir.display()))
+        .unwrap_or_default();
+
+    if dry_run {
+        println!("（試跑，未寫入任何變更）");
+    }
+    println!(
+        "重置模式：{}；範圍：{}{}",
+        mode.as_str(),
+        scope_label,
+        dir_label
+    );
+    println!(
+        "  用量列        刪除 {} 筆（{} → {}）",
+        report.usage_rows_deleted, report.usage_rows_before, report.usage_rows_after
+    );
+    println!(
+        "  匯入列        保留 {} 筆，刪除 {} 筆",
+        report.import_rows_kept, report.import_rows_deleted
+    );
+    println!(
+        "  同步游標      刪除 {} 個（保留 hook 游標 {} 個、migration 閘門 {} 個）",
+        report.cursor_keys_deleted, report.cursor_keys_kept_hook, report.cursor_keys_kept_migration
+    );
+    println!("  來源目錄登錄  刪除 {} 筆", report.source_dirs_deleted);
+    println!("  匯入批次      刪除 {} 筆", report.import_batches_deleted);
+
+    if mode == maintenance::ResetMode::Cache {
+        println!("  說明：cache 模式保留 hook 游標，避免重讀每日聚合造成重複計算。");
+    }
+    if dry_run {
+        return 0;
+    }
+    if no_sync {
+        println!("已略過重建（--no-sync）；看板下次同步時會重新掃描並重建搜尋索引。");
+    } else if rebuilt {
+        println!("已重新掃描來源並重建搜尋索引。");
+    } else {
+        return 1;
+    }
+    0
 }
 
 fn collect_all_exports(conn: &rusqlite::Connection) -> Result<UsageAllExportPayload, String> {
@@ -271,6 +715,7 @@ fn collect_all_exports(conn: &rusqlite::Connection) -> Result<UsageAllExportPayl
 
 async fn run_export_all(args: &[String]) -> i32 {
     if has_help(args) {
+        print_version_banner();
         println!("export-all usage:\n  token-usage-insights export-all [--out <path-or-https-sas-url>]\n\n匯出資料庫已收錄的所有 Agent、所有日期與完整使用量欄位。\n--out <path>  輸出 JSON 檔案；省略時輸出到 stdout。\n--out <HTTPS SAS URL>  明確上傳至 Azure Blob Storage；不會自動上傳。\n不接受 --agent 或 --date 篩選；不會掃描尚未同步的來源日誌。");
         return 0;
     }
@@ -620,6 +1065,7 @@ async fn run_import(args: &[String]) -> i32 {
 }
 
 fn print_update_help() {
+    print_version_banner();
     println!(
         r#"update usage:
   token-usage-insights update [參數]
@@ -627,7 +1073,7 @@ fn print_update_help() {
 參數:
   -c, --check                 僅檢查是否有新版本，不進行下載與安裝
   -f, --force                 強制重新下載並覆蓋現有安裝（即使已是最新版本）
-  -v, --target-version <TAG>  指定安裝特定版本標籤（例如 v1.0.0）
+  -v, --target-version <TAG>  指定安裝特定版本標籤（例如 v10.0.36）
   -h, --help                  顯示此說明
 "#
     );
@@ -840,11 +1286,17 @@ fn is_valid_period(period: &str) -> bool {
     }
 }
 
+fn print_version_banner() {
+    println!("Token 戰情室 v{}", env!("CARGO_PKG_VERSION"));
+}
+
 fn print_help() {
+    print_version_banner();
     println!("{HELP_TEXT}");
 }
 
 fn print_export_help() {
+    print_version_banner();
     println!(
         r#"export usage:
   token-usage-insights export --agent <name> --date YYYY[-MM[-DD]] --out <path>
@@ -859,6 +1311,7 @@ fn print_export_help() {
 }
 
 fn print_import_help() {
+    print_version_banner();
     println!(
         r#"import usage:
   token-usage-insights import --file <path> | --url <https-url> [--agent <name>]
