@@ -164,10 +164,17 @@
 - 看板以 `vscode` 顯示獨立的 VS Code Agent 用量。從 VS Code Stable、Insiders 與既有 VS Code 自訂資料根目錄唯讀查詢 `User/globalStorage/agent-host.db`。只依目前 catalog 中本機 `copilotcli` 會話的 `sdkSessionId` 重新歸屬對應的 Copilot SDK 用量與子代理，沿用原本的逐筆用量和逐字稿，不另計 Agent Host 的用量快照。
 - Agent Host 目錄中的外部會話、其他 provider 與現有 Copilot 擴充套件 `chatSessions` 維持各自收集規則。缺少 catalog 時保留已確認的來源歸屬。其他 Agent Host provider 需要各自可驗證的會話識別與本機用量來源。
 
+### 2.23 選擇性同步 upstream v1.11.0（v10.0.36）
+
+- 同步 `v1.10.0...v1.11.0` 的來源診斷、資料重置、自訂定價與 CLI 說明。啟動時列出實際載入的 `additional_sources`，標示缺少或重複的根目錄。
+- `sources` 與 `reset` 只提供本機 CLI。試跑使用唯讀資料庫。`reset` 預設只清同步游標，保留用量、匯入、hook 游標與遷移標記。刪除模式需要 `--yes`，刪除與游標重置在同一個交易內執行。
+- `rows` 刪除選定範圍的收集用量，保留匯入列及批次，可用 `--source-dir` 限定單一根目錄。`all` 同時刪除選定 Agent 的匯入資料。看板與重置共用資料目錄鎖。Copilot 與 VS Code Agent Host 的 SDK 游標可一併重新掃描，刪除用量仍按 Agent 與來源限定。
+- `pricing.models` 接受每百萬 Token 的 USD 費率或既有模型別名。自訂規則優先於預設估算規則。OMP 原生會話仍先估算，無法估算時才採用來源費用，其餘來源沿用原有費用優先順序。每次載入費率時重讀設定檔，歷史用量依更新後的設定估算。
+
 ## 3. 版本與發行
 
 - Cargo 與 npm 版本為 `10.x.y`；release tag 為對應的 `v10.x.y`。不可重用 upstream 的 `v1.x.y`。
-- 目前 fork 版本為 `v10.0.35`，原始碼選擇性同步基準為 upstream `v1.10.0`。
+- 目前 fork 版本為 `v10.0.36`，原始碼選擇性同步基準為 upstream `v1.11.0`。
 - 本次發行資產為 macOS `aarch64-apple-darwin` 與 `x86_64-apple-darwin` 的 `.tar.gz`、`.dmg` 及 `SHA256SUMS`；不建置或發布 Linux 二進位，也不發布 npm Registry 套件。
 - 發行包內容：執行檔、`static/`、`shell/`、`scripts/`、`pricing.csv`、`README.md`、`LICENSE`、`VERSION`。
 - `scripts/get.sh` 與 npm 安裝器從 `fun-ed/TokenUsageInsights` 下載。

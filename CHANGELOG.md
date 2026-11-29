@@ -4,6 +4,19 @@
 
 ## [未發行]
 
+## [10.0.36] - 2026-11-30
+
+### 新增
+
+- `sources` 依 Agent 與來源根目錄列出用量和會話筆數。啟動日誌列出實際載入的 `additional_sources`，標示缺少或重複的目錄。
+- `reset` 可試跑並預覽影響。預設重置同步游標後重新掃描，保留用量、匯入、hook 游標與遷移標記。
+- `config.yaml` 的 `pricing.models` 支援設定模型單價或別名。看板在下次讀取時套用新費率，並在費用標準表標示設定來源。
+- `--help` 顯示版本、設定檔搜尋順序與新指令用法。
+
+### 發行
+
+- 選擇性同步 upstream v1.11.0。提供 Apple Silicon 與 Intel 的 macOS 壓縮檔、DMG 與 `SHA256SUMS`。
+
 ## [10.0.35] - 2026-11-26
 
 ### 新增
@@ -1251,7 +1264,8 @@
 - 修正行動版側邊欄遮擋、黑畫面、標題擠壓、圖表導覽索引與年度版面問題。
 - 修正並補齊多個 Gemini、Claude、GPT 與 GPT-OSS 模型的定價規則。
 
-[未發行]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.35...HEAD
+[未發行]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.36...HEAD
+[10.0.36]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.35...v10.0.36
 [10.0.35]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.34...v10.0.35
 [10.0.34]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.33...v10.0.34
 [10.0.33]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.32...v10.0.33

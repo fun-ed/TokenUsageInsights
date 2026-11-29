@@ -12,7 +12,7 @@ OMP 同時讀取 `~/.omp/agent/sessions` 與 `~/.omp/profiles/<name>/agent/sessi
 
 Antigravity CLI 與桌面 App 都可直接讀取原生會話。看板預設讀取 `~/.gemini/antigravity-cli/brain/` 與 `~/.gemini/antigravity/brain/` 的原生會話記錄，並唯讀查詢 `conversations/<session-id>.db` 取得每次回應的模型。舊版 `usage/` 收集檔仍可匯入，同一會話不會重複計算。費用為依 `pricing.csv` 的估算；模型或價格不明時無法估算，不代表免費。
 
-目前版本為 [v10.0.27](https://github.com/fun-ed/TokenUsageInsights/releases/tag/v10.0.27)，選擇性移植 upstream v1.6.5：新增 MiMo-V2.6-Pro／Flash 與 Kimi K3.1 Pro 隨附定價，並略過內部 Copilot 搜尋模型與 Unknown Model 缺少定價的警告。保留 Token 統計、費用處理、models.dev 優先規則、多 profile 與總覽來源隔離。完整功能與安裝方式見英文 README。
+目前版本為 [v10.0.36](https://github.com/fun-ed/TokenUsageInsights/releases/tag/v10.0.36)。這版新增 `sources` 來源診斷、`reset` 同步重置，以及 `config.yaml` 自訂模型定價。完整功能與安裝方式見[英文 README](README.md)。
 
 v10.0.25 新增的選用整合頁可唯讀顯示 Magpie、CodeBurn 與使用者選取的 ccusage daily JSON；三者都不匯入、不去重，也不與既有報表或彼此相加。Magpie 未定價用量不會顯示為 US$0；CodeBurn 只支援 `daily-cache.v74.json`，並標示來源時區與 cache metadata；ccusage 不會自動執行，只有使用者選擇 JSON 匯出後才在目前頁面解析。完整限制見[選用整合說明](docs/optional-integrations.md)。
 

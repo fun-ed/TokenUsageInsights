@@ -20,7 +20,7 @@ Single-agent monthly reports for OMP and Claude Code:
 
 ## Install a precompiled CLI on macOS
 
-The [v10.0.35 release](https://github.com/fun-ed/TokenUsageInsights/releases/tag/v10.0.35) provides CLI packages for Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`) Macs. No Rust toolchain is needed.
+The [v10.0.36 release](https://github.com/fun-ed/TokenUsageInsights/releases/tag/v10.0.36) provides CLI packages for Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`) Macs. No Rust toolchain is needed.
 
 For a quick local install from this fork's latest release (not the upstream repository), run:
 
@@ -33,7 +33,7 @@ The installer selects the matching macOS CLI, copies the dashboard into `~/.loca
 To verify the checksum before installing, download the release package manually (set `target=x86_64-apple-darwin` on an Intel Mac):
 
 ```bash
-version=v10.0.35
+version=v10.0.36
 target=aarch64-apple-darwin
 archive="token-usage-insights-${version}-${target}.tar.gz"
 mkdir -p "$HOME/Downloads/token-usage-insights"
@@ -47,7 +47,7 @@ bash "token-usage-insights-${version}-${target}/scripts/install.sh"
 "$HOME/.local/bin/token-usage-insights"
 ```
 
-To invoke the CLI by name from zsh, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` and start a new terminal. Run the quick installer again to upgrade. Both architectures are also available as [Apple Silicon DMG](https://github.com/fun-ed/TokenUsageInsights/releases/download/v10.0.35/token-usage-insights-v10.0.35-aarch64-apple-darwin.dmg) and [Intel DMG](https://github.com/fun-ed/TokenUsageInsights/releases/download/v10.0.35/token-usage-insights-v10.0.35-x86_64-apple-darwin.dmg). For Linux, build from source unless a matching Linux asset is listed in the release.
+To invoke the CLI by name from zsh, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` and start a new terminal. Run the quick installer again to upgrade. Both architectures are also available as [Apple Silicon DMG](https://github.com/fun-ed/TokenUsageInsights/releases/download/v10.0.36/token-usage-insights-v10.0.36-aarch64-apple-darwin.dmg) and [Intel DMG](https://github.com/fun-ed/TokenUsageInsights/releases/download/v10.0.36/token-usage-insights-v10.0.36-x86_64-apple-darwin.dmg). For Linux, build from source unless a matching Linux asset is listed in the release.
 
 ## Import automatically in the background
 
@@ -69,6 +69,14 @@ cargo run --release
 
 Open <http://localhost:3003>.
 
+### v10.0.36 changes
+
+Use `sources` to inspect usage by source root and `reset` to rebuild sync cursors. The startup log lists configured extra roots and flags missing or duplicate paths. See [source diagnostics and reset](#source-diagnostics-and-reset).
+
+Define local model rates or aliases using [`pricing.models`](#custom-model-pricing). The dashboard uses these rules for cost estimates as soon as you save `config.yaml`.
+
+Cargo and npm package versions are synchronized at `10.0.36`. This release publishes macOS packages and keeps the existing dependency versions.
+
 ### v10.0.35 changes
 
 VS Code Agent has its own dashboard view for locally launched VS Code Agent Host sessions backed by the Copilot SDK. The dashboard reuses the existing usage and transcripts, so the overview counts each call once.
@@ -83,8 +91,6 @@ The dashboard includes Devin CLI imports, session details, prompt search, and al
 
 Published Devin prices cover SWE 1.6/1.7, SWE 2 Lightning, and Muse Wonder 1.0. SWE 2 and SWE 2 Flash have no numeric USD rate in the CLI catalog, so their unpriced calls are excluded from cost estimates. This does not mean those calls were free. Claude Fable 5.2 standard, Fast, and Batch rates are also included.
 
-Cargo and npm package versions are synchronized at `10.0.35`; this release publishes macOS packages only and keeps the existing dependency versions.
-
 Remote transfers run only when explicitly requested:
 
 ```bash
@@ -94,7 +100,7 @@ token-usage-insights import --url "$USAGE_JSON_HTTPS_URL"
 
 Exports contain usage records, including session names and paths. Share them only with trusted recipients. Use a short-lived, least-privilege SAS token; URLs passed as arguments can be visible in the process list even though the CLI does not print their signatures.
 
-For separate imported-data dashboards from a source checkout, see [optional Docker support](https://github.com/fun-ed/TokenUsageInsights/blob/v10.0.35/docker/README.md). To compare packaged prices with official documents manually, run `mise exec -- node scripts/pricing-check.mjs`. The check only reports differences; it does not modify prices or create issues.
+For separate imported-data dashboards from a source checkout, see [optional Docker support](https://github.com/fun-ed/TokenUsageInsights/blob/v10.0.36/docker/README.md). To compare packaged prices with official documents manually, run `mise exec -- node scripts/pricing-check.mjs`. The check only reports differences; it does not modify prices or create issues.
 
 ## What it reads
 
@@ -139,6 +145,36 @@ additional_sources:
 - Paths accept absolute paths, `~`, and `$HOME`. Relative paths resolve against the config file's directory. Repeated paths and symlinks to the same directory are scanned once; missing directories are skipped until they appear.
 - Startup, background sync, and **Sync Now** reload the file, so no restart is needed. Removing a source keeps the usage already imported.
 - The first existing `config.yaml` wins: the insights directory (`INSIGHTS_DIR` if set), `~/.token-usage-insights/`, then the working directory. Invalid YAML makes sync fail with the file path instead of silently using defaults.
+
+### Source diagnostics and reset
+
+Use `sources` after changing a source path. It shows which roots are configured or registered, whether they exist, and how much usage is associated with them. Add `--verbose` for directory details.
+
+```sh
+token-usage-insights sources --agent codex --verbose
+token-usage-insights reset --agent codex --dry-run
+token-usage-insights reset --agent codex
+```
+
+The default `cache` mode clears eligible sync cursors and syncs again while preserving usage rows. `--no-sync` defers the sync. Stop the dashboard before applying a reset. Pass `--dry-run` first to preview its effect.
+
+`--mode rows` removes collected usage and keeps imported records and batches. It can target one root with `--source-dir <path>`. `--mode all` also removes imports in the selected agent scope. Both modes require `--yes` when applied. Back up the SQLite database before either deletion mode if you need to keep usage whose source files are gone.
+
+### Custom model pricing
+
+Set `pricing.models` in `config.yaml`. Rates are in USD per million tokens. Explicit rates require `input` and `output`, and `cache_input` defaults to zero. A string aliases an existing model and inherits its pricing rules.
+
+```yaml
+pricing:
+  models:
+    local-coder:
+      input: 0.20
+      cache_input: 0.02
+      output: 0.80
+    internal-terra: gpt-6.2-terra
+```
+
+The **Pricing** table shows configured rates and aliases. Saving the file updates estimates on the next read, including historical usage. Estimated rates and source-reported costs retain their existing precedence for each agent.
 
 ### Privacy and pricing
 
