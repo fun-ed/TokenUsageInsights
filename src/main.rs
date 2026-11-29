@@ -31,6 +31,7 @@ mod omp;
 mod paths;
 mod pi;
 mod pricing;
+mod pricing_config;
 mod reporting;
 mod session_details;
 mod session_files;
@@ -450,6 +451,11 @@ async fn main() {
             std::process::exit(1);
         });
     println!("🌐 服務綁定位址: {bind_address}");
+    if let Ok(Some(report)) =
+        tokio::task::spawn_blocking(pricing::pricing_config_startup_report).await
+    {
+        println!("{report}");
+    }
     let browser_url = browser_url_for_bind_address(bind_address);
     browser::announce_dashboard(&browser_url);
 

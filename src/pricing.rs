@@ -1,5 +1,6 @@
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -30,7 +31,7 @@ pub struct PricingEntry {
     pub output_price: f64,
     pub batch_api_price: String,
     #[serde(skip)]
-    context_tiers: Vec<(u64, PricingRule)>,
+    pub(crate) context_tiers: Vec<(u64, PricingRule)>,
 }
 
 const MODELS_DEV_URL: &str = "https://models.dev/api.json";
@@ -300,7 +301,7 @@ fn fallback_pricing_entries() -> Vec<PricingEntry> {
     ]
 }
 
-pub fn load_pricing_entries() -> Vec<PricingEntry> {
+fn load_pricing_entries() -> Vec<PricingEntry> {
     // models.dev provides current model prices; the bundled CSV remains the
     // offline fallback and retains every provider-specific display row.
     let mut entries = load_models_dev_pricing_entries();
@@ -353,17 +354,71 @@ pub fn load_pricing_entries() -> Vec<PricingEntry> {
 
 #[cfg(test)]
 fn load_pricing_rules() -> Vec<PricingRule> {
-    load_prepared_pricing_rules().rules
+    PreparedPricingRules::from_entries(load_pricing_entries(), Default::default()).rules
 }
 
-/// 載入價格規則並完成一次性的標籤解析，供大量聚合的 API 重複使用。
+/// 每次載入費率時重讀自訂價格，讓報表在設定修改後立即使用新費率。
 pub fn load_prepared_pricing_rules() -> PreparedPricingRules {
-    PreparedPricingRules::from_entries(load_pricing_entries())
+    let entries = load_pricing_entries();
+    let overrides = crate::pricing_config::load_overrides(&entries);
+    report_pricing_config_warnings(&overrides.warnings, true);
+    PreparedPricingRules::from_entries(entries, overrides)
+}
+
+pub(crate) fn pricing_config_startup_report() -> Option<String> {
+    let overrides = crate::pricing_config::load_overrides(&load_pricing_entries());
+    let report = crate::pricing_config::startup_report(&overrides);
+    report_pricing_config_warnings(&overrides.warnings, false);
+    report
+}
+
+fn report_pricing_config_warnings(warnings: &[String], emit: bool) {
+    if warnings.is_empty() {
+        return;
+    }
+    static REPORTED: LazyLock<Mutex<HashSet<String>>> =
+        LazyLock::new(|| Mutex::new(HashSet::new()));
+    let mut reported = REPORTED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for warning in warnings {
+        if reported.insert(warning.clone()) && emit {
+            eprintln!("⚠️ 自訂模型價格設定：{warning}");
+        }
+    }
+}
+
+pub(crate) fn load_pricing_table_entries() -> Vec<PricingEntry> {
+    let entries = load_pricing_entries();
+    let overrides = crate::pricing_config::load_overrides(&entries);
+    report_pricing_config_warnings(&overrides.warnings, true);
+    merge_pricing_entries(entries, overrides.entries)
+}
+
+// A flat override replaces every default row for the exact normalized label,
+// including CSV long-context rows for that model.
+fn merge_pricing_entries(
+    entries: Vec<PricingEntry>,
+    mut overrides: Vec<PricingEntry>,
+) -> Vec<PricingEntry> {
+    if overrides.is_empty() {
+        return entries;
+    }
+    let shadowed: HashSet<_> = overrides
+        .iter()
+        .map(|entry| parse_threshold_rule(&entry.model_name).0)
+        .collect();
+    overrides.extend(
+        entries
+            .into_iter()
+            .filter(|entry| !shadowed.contains(&parse_threshold_rule(&entry.model_name).0)),
+    );
+    overrides
 }
 
 /// Parsed long-context threshold marker from a pricing rule label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ThresholdRule {
+pub(crate) struct ThresholdRule {
     is_greater: bool,
     threshold_tokens: u64,
 }
@@ -372,7 +427,7 @@ struct ThresholdRule {
 ///
 /// Threshold labels have appeared as `(>272k)`, `(>272k context length)`, and
 /// `(>200k)`. Parse the number instead of coupling matching to one boundary.
-fn parse_threshold_rule(name: &str) -> (String, Option<ThresholdRule>) {
+pub(crate) fn parse_threshold_rule(name: &str) -> (String, Option<ThresholdRule>) {
     let lower = name.to_lowercase();
     let chars: Vec<char> = lower.chars().collect();
     let context_length: Vec<char> = "context length".chars().collect();
@@ -500,27 +555,41 @@ struct PreparedRule {
 pub struct PreparedPricingRules {
     rules: Vec<PricingRule>,
     parsed: Vec<PreparedRule>,
+    aliases: Vec<(String, String)>,
+    custom_count: usize,
 }
 
 impl PreparedPricingRules {
-    fn from_entries(entries: Vec<PricingEntry>) -> Self {
-        let (rules, context_tiers): (Vec<_>, Vec<_>) = entries
-            .into_iter()
-            .map(|entry| {
-                let rule = PricingRule {
-                    model_name: if entry.deployment_type.starts_with("models.dev ") {
-                        format!("{MODELS_DEV_RULE_PREFIX}{}", entry.model_name)
-                    } else {
-                        entry.model_name
-                    },
-                    input_price: entry.input_price,
-                    cache_input_price: entry.cache_input_price,
-                    output_price: entry.output_price,
-                };
-                (rule, entry.context_tiers)
-            })
-            .unzip();
+    fn from_entries(
+        entries: Vec<PricingEntry>,
+        mut overrides: crate::pricing_config::PricingOverrides,
+    ) -> Self {
+        let custom_count = overrides.entries.len() - overrides.aliases.len();
+        overrides.entries.truncate(custom_count);
+        let (rules, context_tiers): (Vec<_>, Vec<_>) =
+            merge_pricing_entries(entries, overrides.entries)
+                .into_iter()
+                .map(|entry| {
+                    let rule = PricingRule {
+                        model_name: if entry.deployment_type.starts_with("models.dev ") {
+                            format!("{MODELS_DEV_RULE_PREFIX}{}", entry.model_name)
+                        } else {
+                            entry.model_name
+                        },
+                        input_price: entry.input_price,
+                        cache_input_price: entry.cache_input_price,
+                        output_price: entry.output_price,
+                    };
+                    (rule, entry.context_tiers)
+                })
+                .unzip();
         let mut prepared = Self::from_rules(rules);
+        // Longer keys match decorated model names before shorter keys.
+        overrides
+            .aliases
+            .sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
+        prepared.aliases = overrides.aliases;
+        prepared.custom_count = custom_count;
         for (rule, tiers) in prepared.parsed.iter_mut().zip(context_tiers) {
             rule.context_tiers = tiers;
         }
@@ -550,7 +619,27 @@ impl PreparedPricingRules {
                 }
             })
             .collect();
-        Self { rules, parsed }
+        Self {
+            rules,
+            parsed,
+            aliases: Vec::new(),
+            custom_count: 0,
+        }
+    }
+
+    /// 依正規化模型名找出別名目標；比對順序為「完全相等」優先，其次取最長的
+    /// 子字串別名鍵（`aliases` 已排序），以吸收 `:1017`、` · low` 之類的裝飾。
+    fn resolve_alias(&self, model_base: &str) -> Option<&str> {
+        if self.parsed[..self.custom_count]
+            .iter()
+            .any(|rule| rule.base == model_base)
+        {
+            return None;
+        }
+        self.aliases
+            .iter()
+            .find(|(key, _)| model_base.contains(key.as_str()))
+            .map(|(_, target)| target.as_str())
     }
 
     /// 與自由函式 `calculate_usage_cost` 相同的參數與錯誤語意，但走預先解析的規則。
@@ -693,21 +782,42 @@ impl PreparedPricingRules {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .ok_or_else(|| "缺少模型名稱，無法估算成本".to_string())?;
-        let model_id_base = normalize_model_name(
-            model_name
-                .rsplit_once('/')
-                .map_or(model_name, |(_, model_id)| model_id),
-        );
         let prompt_tokens = input.saturating_add(cache_read);
-        if let Some(index) = self.find_models_dev_rule_index(&model_id_base, prompt_tokens) {
-            let rule = self.parsed[index]
-                .context_tiers
+        let (model_base, _) = parse_threshold_rule(model_name);
+        let alias = self.resolve_alias(&model_base);
+        let index = if let Some(target) = alias {
+            let target_base = parse_threshold_rule(target).0;
+            self.parsed
                 .iter()
-                .filter(|(threshold, _)| prompt_tokens > *threshold)
-                .max_by_key(|(threshold, _)| *threshold)
-                .map_or(&self.rules[index], |(_, rule)| rule);
+                .position(|rule| rule.is_models_dev && rule.base == target_base)
+        } else {
+            let model_id = model_name.rsplit_once('/').map_or(model_name, |(_, id)| id);
+            let model_id_base = normalize_model_name(model_id);
+            let custom = &self.parsed[..self.custom_count];
+            if let Some(custom_index) = custom
+                .iter()
+                .position(|rule| rule.base == model_base)
+                .or_else(|| custom.iter().position(|rule| rule.base == model_id_base))
+            {
+                return self.calculate_cost(
+                    &self.rules[custom_index].model_name,
+                    input,
+                    output,
+                    cache_read,
+                    cache_write_5m,
+                    cache_write_1h,
+                );
+            }
+            self.find_models_dev_rule_index(&model_id_base, prompt_tokens)
+        };
+        if let Some(index) = index {
             return Ok(Self::calculate_rule_cost(
-                rule, input, output, cache_read, 0, 0,
+                self.context_rule(index, prompt_tokens),
+                input,
+                output,
+                cache_read,
+                0,
+                0,
             ));
         }
         self.calculate_cost(
@@ -718,6 +828,15 @@ impl PreparedPricingRules {
             cache_write_5m,
             cache_write_1h,
         )
+    }
+
+    fn context_rule(&self, index: usize, prompt_tokens: u64) -> &PricingRule {
+        self.parsed[index]
+            .context_tiers
+            .iter()
+            .filter(|(threshold, _)| prompt_tokens > *threshold)
+            .max_by_key(|(threshold, _)| *threshold)
+            .map_or(&self.rules[index], |(_, rule)| rule)
     }
 
     /// 與 `calculate_cost` 相同的計價邏輯，但規則標籤只解析一次。
@@ -739,10 +858,23 @@ impl PreparedPricingRules {
             return Ok(0.0);
         }
 
-        let (m_base, _) = parse_threshold_rule(model_name);
-        if m_base.is_empty() {
+        let (original_base, _) = parse_threshold_rule(model_name);
+        if original_base.is_empty() {
             return Err(format!(
                 "模型名稱為空，無法估算成本。來源模型：{}",
+                model_name
+            ));
+        }
+
+        // `config.yaml` 的別名：直接改用目標模型計價，等同該模型的完整價格規則。
+        let alias_target = self.resolve_alias(&original_base);
+        let m_base = match alias_target {
+            Some(target) => parse_threshold_rule(target).0,
+            None => original_base,
+        };
+        if m_base.is_empty() {
+            return Err(format!(
+                "別名目標為空，無法估算成本。來源模型：{}",
                 model_name
             ));
         }
@@ -775,7 +907,11 @@ impl PreparedPricingRules {
         matched_index
             .map(|index| {
                 Self::calculate_rule_cost(
-                    &self.rules[index],
+                    if alias_target.is_some() {
+                        self.context_rule(index, prompt_tokens)
+                    } else {
+                        &self.rules[index]
+                    },
                     input,
                     output,
                     cache_read,
@@ -783,7 +919,12 @@ impl PreparedPricingRules {
                     priced_cache_write_1h,
                 )
             })
-            .ok_or_else(|| format!("找不到可用的模型價格規則：{}", model_name))
+            .ok_or_else(|| match alias_target {
+                Some(target) => format!(
+                    "找不到可用的模型價格規則：{model_name}（別名目標「{target}」也沒有對應的價格規則）"
+                ),
+                None => format!("找不到可用的模型價格規則：{model_name}"),
+            })
     }
 }
 
@@ -1254,6 +1395,83 @@ mod tests {
     }
 
     #[test]
+    fn custom_pricing_preserves_omp_model_ids_and_provider_alias_tiers() {
+        let source = serde_json::json!({
+            "alpha": {"models": {
+                "test-model": {"cost": {"input": 2.0, "output": 4.0}},
+                "flat-model": {"cost": {"input": 4.0, "output": 8.0}}
+            }},
+            "beta": {"models": {"test-model": {"cost": {
+                "input": 3.0, "output": 6.0, "cache_read": 1.0,
+                "tiers": [
+                    {"tier": {"type": "context", "size": 200_000}, "input": 6.0, "output": 12.0, "cache_read": 2.0}
+                ]
+            }}}}
+        });
+        let entries = models_dev_pricing_entries(&source);
+        let overrides = crate::pricing_config::parse_overrides(
+            "pricing:\n  models:\n    test-alias: beta/test-model\n    flat-model: {input: 1, output: 0}\n",
+            std::path::Path::new("config.yaml"),
+            &entries,
+        );
+        assert!(overrides.warnings.is_empty(), "{:?}", overrides.warnings);
+        let prepared = PreparedPricingRules::from_entries(entries, overrides);
+        let cost = |model, cache_read| {
+            prepared
+                .calculate_omp_usage_cost(Some(model), 200_000, 100_000, cache_read, 0, 0)
+                .unwrap()
+        };
+        for (model, cache_read, expected) in [
+            ("external/test-model", 0, 0.8),
+            ("external/test-alias", 0, 1.2),
+            ("external/test-alias:1017", 10_000, 2.42),
+            ("external/flat-model", 0, 0.2),
+        ] {
+            let actual = cost(model, cache_read);
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "{model}: {actual} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_pricing_flat_overrides_and_claude_alias_cache_writes() {
+        let entries = load_pricing_entries()
+            .into_iter()
+            .filter(|entry| !entry.deployment_type.starts_with("models.dev "))
+            .collect::<Vec<_>>();
+        let overrides = crate::pricing_config::parse_overrides(
+            "pricing:\n  models:\n    Grok 4.5: {input: 0.5, cache_input: 0.05, output: 1}\n    my-claude: Claude Opus 5.5-fast\n    extended: GPT-6.1 Terra\n",
+            std::path::Path::new("config.yaml"),
+            &entries,
+        );
+        assert!(overrides.warnings.is_empty(), "{:?}", overrides.warnings);
+        let table = merge_pricing_entries(entries.clone(), overrides.entries.clone());
+        assert_eq!(
+            table
+                .iter()
+                .filter(|entry| parse_threshold_rule(&entry.model_name).0 == "grok45")
+                .count(),
+            1
+        );
+        let prepared = PreparedPricingRules::from_entries(entries, overrides);
+        for (model, input, output, cache_5m, cache_1h, expected) in [
+            ("Grok 4.5", 1_000_000, 1_000_000, 0, 0, 1.5),
+            ("my-claude · low", 0, 0, 1_000_000, 1_000_000, 26.0),
+            ("extended", 1_000_000, 0, 0, 0, 2.0),
+        ] {
+            let actual = prepared
+                .calculate_cost(model, input, output, 0, cache_5m, cache_1h)
+                .unwrap();
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "{model}: {actual} != {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn models_dev_prices_match_omp_model_ids_without_provider_match() {
         let source: Value = serde_json::json!({
             "vivgrid": {
@@ -1270,7 +1488,7 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].model_name, "vivgrid/gpt-5.6-terra");
 
-        let cost = PreparedPricingRules::from_entries(entries)
+        let cost = PreparedPricingRules::from_entries(entries, Default::default())
             .calculate_omp_usage_cost(
                 Some("openai-codex/gpt-5.6-terra"),
                 1_000_000,
@@ -1296,7 +1514,10 @@ mod tests {
                 ]
             }}}}
         });
-        let rules = PreparedPricingRules::from_entries(models_dev_pricing_entries(&source));
+        let rules = PreparedPricingRules::from_entries(
+            models_dev_pricing_entries(&source),
+            Default::default(),
+        );
         let model = Some("openai/test-model");
         let input = 200_000;
         let output = 500_000;

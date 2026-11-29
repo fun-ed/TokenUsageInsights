@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{is_supported_assistant, is_supported_report_assistant, normalize_assistant_name};
 
 use crate::db::{self, SessionPricingError, UsageDayExportRecord};
-use crate::pricing::load_pricing_entries;
+use crate::pricing::load_pricing_table_entries;
 
 #[derive(Serialize)]
 struct UsageDayExportResponse {
@@ -53,7 +53,7 @@ pub struct UsageDayImportRequest {
     pub records: Vec<UsageDayExportRecord>,
 }
 
-/// API 7: 獲取模型價格清單 ( pricing.csv 資訊)
+/// API 7: 獲取模型價格清單及自訂價格
 pub async fn get_pricing(Path(assistant): Path<String>) -> impl IntoResponse {
     let assistant = normalize_assistant_name(&assistant);
     if !is_supported_report_assistant(&assistant) {
@@ -64,7 +64,7 @@ pub async fn get_pricing(Path(assistant): Path<String>) -> impl IntoResponse {
             .into_response();
     }
 
-    match tokio::task::spawn_blocking(load_pricing_entries).await {
+    match tokio::task::spawn_blocking(load_pricing_table_entries).await {
         Ok(entries) => Json(entries).into_response(),
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
