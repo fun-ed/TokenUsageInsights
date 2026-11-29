@@ -446,6 +446,12 @@ async fn main() {
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(3003); // 預設使用 3003 Port
 
+    if let Ok(Some(report)) =
+        tokio::task::spawn_blocking(config::SourceConfig::startup_report).await
+    {
+        println!("{report}");
+    }
+
     let bind_address = configured_bind_address(port).unwrap_or_else(|error| {
         eprintln!("❌ 無法解析服務綁定位址: {error}");
         std::process::exit(1);

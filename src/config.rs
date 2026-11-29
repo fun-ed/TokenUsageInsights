@@ -25,6 +25,25 @@ pub(crate) enum Harness {
 }
 
 impl Harness {
+    fn config_key(self) -> &'static str {
+        match self {
+            Self::Antigravity => "antigravity",
+            Self::AntigravityApp => "antigravity_app",
+            Self::Copilot => "copilot",
+            Self::CopilotApp => "copilot_app",
+            Self::Vscode => "vscode",
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Cursor => "cursor",
+            Self::Grok => "grok",
+            Self::Pi => "pi",
+            Self::Omp => "omp",
+            Self::Muse => "muse",
+            Self::Mcode => "mcode",
+            Self::Devin => "devin",
+        }
+    }
+
     pub(crate) fn primary_root(self) -> Option<PathBuf> {
         use crate::db;
         Some(match self {
@@ -99,6 +118,69 @@ impl SourceConfig {
             }
         }
         Ok(config)
+    }
+
+    pub(crate) fn startup_report() -> Option<String> {
+        let (path, content) = read_config_file().ok()??;
+        let config = Self::parse(&content, &path).ok()?;
+        config.additional_sources_report(&path)
+    }
+
+    fn additional_sources_report(&self, config_path: &Path) -> Option<String> {
+        let total: usize = self.additional_sources.values().map(Vec::len).sum();
+        if total == 0 {
+            return None;
+        }
+
+        let mut lines = vec![format!(
+            "📁 已載入 additional_sources（{total} 個路徑，設定檔：{}）",
+            config_path.display()
+        )];
+        for (&harness, paths) in &self.additional_sources {
+            if paths.is_empty() {
+                continue;
+            }
+            let roots = self.roots(harness);
+            let mut seen = harness
+                .primary_root()
+                .map(|path| absolute_root(&path))
+                .into_iter()
+                .collect::<HashSet<_>>();
+            match harness {
+                Harness::Claude => seen.extend(
+                    crate::db::claude_sources_with(&[])
+                        .iter()
+                        .map(|source| absolute_root(&source.dir)),
+                ),
+                Harness::Omp => seen.extend(
+                    crate::db::omp_sources_with(&[])
+                        .iter()
+                        .map(|source| absolute_root(&source.dir)),
+                ),
+                Harness::Vscode => seen.extend(crate::vscode::workspace_storage_roots(&[])),
+                _ => {}
+            }
+            for path in paths {
+                let identity = if harness == Harness::Vscode {
+                    absolute_root(&path.join("User/workspaceStorage"))
+                } else {
+                    path.clone()
+                };
+                let note = if !seen.insert(identity) || !roots.contains(path) {
+                    "（與其他來源重複，已略過）"
+                } else if !path.is_dir() {
+                    "（目前找不到目錄）"
+                } else {
+                    ""
+                };
+                lines.push(format!(
+                    "   • {}：{}{note}",
+                    harness.config_key(),
+                    path.display()
+                ));
+            }
+        }
+        Some(lines.join("\n"))
     }
 
     pub(crate) fn roots(&self, harness: Harness) -> Vec<PathBuf> {
@@ -269,6 +351,27 @@ mod tests {
             let error = SourceConfig::parse(yaml, Path::new("test-config.yaml")).unwrap_err();
             assert!(error.contains("test-config.yaml"), "{error}");
         }
+    }
+
+    #[test]
+    fn additional_sources_report_marks_duplicate_and_missing_roots() {
+        let root =
+            std::env::temp_dir().join(format!("insights-source-report-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.yaml");
+        let config = SourceConfig::parse(
+            "additional_sources:\n  codex: ['.', '.', 'missing']\n",
+            &path,
+        )
+        .unwrap();
+        let report = config.additional_sources_report(&path).unwrap();
+        assert!(report.contains(&path.display().to_string()));
+        assert_eq!(report.matches("與其他來源重複，已略過").count(), 1);
+        assert!(report.contains("missing（目前找不到目錄）"));
+        assert!(SourceConfig::default()
+            .additional_sources_report(&path)
+            .is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
