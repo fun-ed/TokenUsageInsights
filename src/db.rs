@@ -20124,6 +20124,43 @@ mod tests {
                 "accounting":{"usageId":format!("api-{id}"),"sequence":1}}}})
     }
 
+    #[test]
+    fn copilot_sync_from_a_new_root_duplicates_rows() {
+        let base = temp_jsonl_path("copilot-moved").with_extension("");
+        let session = "moved-session";
+        for (source, sync) in [
+            (
+                "app",
+                sync_copilot_app_usage_logs_from as fn(&mut Connection, &Path) -> _,
+            ),
+            ("cli", sync_copilot_cli_agent_usage_logs_from),
+        ] {
+            let mut conn = Connection::open_in_memory().unwrap();
+            init_db(&conn).unwrap();
+            for count in 1..=2 {
+                let root = base.join(format!("{source}-{count}"));
+                write_cli_usage_fixture(
+                    &root,
+                    session,
+                    &[cli_usage_fixture(1, "2026-07-23T12:00:00Z")],
+                );
+                if source == "app" {
+                    create_copilot_app_registry(&root, &[session]);
+                }
+                sync(&mut conn, &root).unwrap();
+                let totals: (i64, i64) = conn
+                    .query_row(
+                        "SELECT COUNT(*), SUM(delta_total) FROM usage_entries WHERE assistant_type = 'copilot'",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .unwrap();
+                assert_eq!(totals, (count, count * 110), "Copilot {source}");
+            }
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
     fn cli_daily_totals(conn: &Connection, sid: &str) -> Vec<(String, i64)> {
         conn.prepare(
             "SELECT date, SUM(delta_total) FROM usage_entries
