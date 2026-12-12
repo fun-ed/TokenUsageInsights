@@ -171,10 +171,15 @@
 - `rows` 刪除選定範圍的收集用量，保留匯入列及批次，可用 `--source-dir` 限定單一根目錄。`all` 同時刪除選定 Agent 的匯入資料。看板與重置共用資料目錄鎖。Copilot 與 VS Code Agent Host 的 SDK 游標可一併重新掃描，刪除用量仍按 Agent 與來源限定。
 - `pricing.models` 接受每百萬 Token 的 USD 費率或既有模型別名。自訂規則優先於預設估算規則。OMP 原生會話仍先估算，無法估算時才採用來源費用，其餘來源沿用原有費用優先順序。每次載入費率時重讀設定檔，歷史用量依更新後的設定估算。
 
+### 2.24 來源目錄重置回報（v10.0.37）
+
+- 移植 upstream `d0375f39`。`reset --source-dir` 找不到來源登錄和符合的用量時回傳離開碼 1，並略過重建。
+- 依 upstream `acd2f99a` 補上 Copilot App 與 CLI 的跨來源根目錄回歸測試。Antigravity 已有同等覆蓋。
+
 ## 3. 版本與發行
 
 - Cargo 與 npm 版本為 `10.x.y`；release tag 為對應的 `v10.x.y`。不可重用 upstream 的 `v1.x.y`。
-- 目前 fork 版本為 `v10.0.36`，原始碼選擇性同步基準為 upstream `v1.11.0`。
+- 目前 fork 版本為 `v10.0.37`，原始碼選擇性同步至 upstream `d0375f39`（`v1.11.0` 之後）。
 - 本次發行資產為 macOS `aarch64-apple-darwin` 與 `x86_64-apple-darwin` 的 `.tar.gz`、`.dmg` 及 `SHA256SUMS`；不建置或發布 Linux 二進位，也不發布 npm Registry 套件。
 - 發行包內容：執行檔、`static/`、`shell/`、`scripts/`、`pricing.csv`、`README.md`、`LICENSE`、`VERSION`。
 - `scripts/get.sh` 與 npm 安裝器從 `fun-ed/TokenUsageInsights` 下載。

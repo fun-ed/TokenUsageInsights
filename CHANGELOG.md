@@ -4,6 +4,13 @@
 
 ## [未發行]
 
+## [10.0.37] - 2026-12-12
+
+### 修正
+
+- `reset --source-dir` 指向未登錄且沒有符合用量列的路徑時，試跑與正式執行都以離開碼 1 結束。
+- 補上 Copilot App 與 CLI 的跨來源根目錄回歸測試，並說明搬移 Antigravity 或 Copilot 逐字稿可能使同一份用量計算兩次。
+
 ## [10.0.36] - 2026-11-30
 
 ### 新增
@@ -1264,7 +1271,8 @@
 - 修正行動版側邊欄遮擋、黑畫面、標題擠壓、圖表導覽索引與年度版面問題。
 - 修正並補齊多個 Gemini、Claude、GPT 與 GPT-OSS 模型的定價規則。
 
-[未發行]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.36...HEAD
+[未發行]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.37...HEAD
+[10.0.37]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.36...v10.0.37
 [10.0.36]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.35...v10.0.36
 [10.0.35]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.34...v10.0.35
 [10.0.34]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.33...v10.0.34
