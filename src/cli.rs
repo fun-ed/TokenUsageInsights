@@ -358,6 +358,7 @@ fn print_reset_help() {
   --all-agents         套用到全部 Agent
   --source-dir <path>  只搭配 --mode rows；只刪除該目錄下的殘留列。
                        若該目錄沒有對應的已登錄來源，必須同時指定 --agent。
+                       未登錄且沒有符合的用量列時以離開碼 1 結束。
   --dry-run            只計算並印出報告，不寫入任何變更（不需要 --yes）
   --yes, -y            rows / all 模式必須加上才執行
   --no-sync            只刪除，不重新掃描來源與重建搜尋索引
@@ -602,6 +603,16 @@ fn run_reset(args: &[String]) -> i32 {
         assistants: scope_assistants,
         source_dir,
     };
+    let source_dir_registered = match scope.source_dir.as_deref() {
+        Some(dir) => match maintenance::source_dir_is_registered(&conn, dir) {
+            Ok(registered) => registered,
+            Err(err) => {
+                eprintln!("讀取來源目錄失敗: {err}");
+                return 1;
+            }
+        },
+        None => false,
+    };
     let report = match maintenance::reset_cached_usage(&mut conn, mode, &scope, dry_run) {
         Ok(report) => report,
         Err(err) => {
@@ -610,8 +621,12 @@ fn run_reset(args: &[String]) -> i32 {
         }
     };
 
+    let source_dir_unmatched = scope.source_dir.is_some()
+        && !source_dir_registered
+        && report.usage_rows_deleted == 0
+        && report.source_dirs_deleted == 0;
     let mut rebuilt = false;
-    if !dry_run && !no_sync {
+    if !dry_run && !no_sync && !source_dir_unmatched {
         match db::sync_usage_logs_after_reset(&mut conn, scope.assistants.as_deref()) {
             Ok(()) => rebuilt = true,
             Err(err) => {
@@ -661,6 +676,10 @@ fn run_reset(args: &[String]) -> i32 {
 
     if mode == maintenance::ResetMode::Cache {
         println!("  說明：cache 模式保留 hook 游標，避免重讀每日聚合造成重複計算。");
+    }
+    if source_dir_unmatched {
+        eprintln!("指定的來源目錄未登錄且沒有符合的用量列，請用 sources --verbose 核對路徑。");
+        return 1;
     }
     if dry_run {
         return 0;
