@@ -1,6 +1,6 @@
 [package]
 name = "token-usage-insights"
-version = "10.0.37"
+version = "10.0.38"
 edition = "2021"
 default-run = "token-usage-insights"
 

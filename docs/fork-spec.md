@@ -176,10 +176,16 @@
 - 移植 upstream `d0375f39`。`reset --source-dir` 找不到來源登錄和符合的用量時回傳離開碼 1，並略過重建。
 - 依 upstream `acd2f99a` 補上 Copilot App 與 CLI 的跨來源根目錄回歸測試。Antigravity 已有同等覆蓋。
 
+### 2.25 每日趨勢費用與 GPT-6.3 Astra（v10.0.38）
+
+- 每日趨勢圖顯示各工作階段的預估費用。空間不足時錯開、旋轉或隱藏標籤，工具提示仍顯示費用。隱藏總 Token 後依快取用量調整縱軸。
+- `pricing.csv` 新增 GPT-6.3 Astra 標準、Batch API 費率及 Cursor 估價。一般 API 請求的輸入含快取超過 272,000 token 時，整筆套用長上下文費率。
+- 保留唯讀定價檢查，不移植上游自動產生價格列的門檻解析及 GitHub Actions。
+
 ## 3. 版本與發行
 
 - Cargo 與 npm 版本為 `10.x.y`；release tag 為對應的 `v10.x.y`。不可重用 upstream 的 `v1.x.y`。
-- 目前 fork 版本為 `v10.0.37`，原始碼選擇性同步至 upstream `d0375f39`（`v1.11.0` 之後）。
+- 目前 fork 版本為 `v10.0.38`，原始碼選擇性同步至 upstream `v1.11.1`（`f896e227`）。
 - 本次發行資產為 macOS `aarch64-apple-darwin` 與 `x86_64-apple-darwin` 的 `.tar.gz`、`.dmg` 及 `SHA256SUMS`；不建置或發布 Linux 二進位，也不發布 npm Registry 套件。
 - 發行包內容：執行檔、`static/`、`shell/`、`scripts/`、`pricing.csv`、`README.md`、`LICENSE`、`VERSION`。
 - `scripts/get.sh` 與 npm 安裝器從 `fun-ed/TokenUsageInsights` 下載。

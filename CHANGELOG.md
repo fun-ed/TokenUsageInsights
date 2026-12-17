@@ -4,6 +4,13 @@
 
 ## [未發行]
 
+## [10.0.38] - 2026-12-17
+
+### 新增
+
+- 每日趨勢圖在長條與工具提示中顯示各工作階段的預估費用。標籤會依空間調整位置，隱藏總 Token 後，縱軸依快取用量縮放。
+- 新增 GPT-6.3 Astra 標準與 Batch API 費率及 Cursor 估價。輸入含快取超過 272,000 token 時，整筆 API 請求套用長上下文費率。
+
 ## [10.0.37] - 2026-12-12
 
 ### 修正
@@ -1271,7 +1278,8 @@
 - 修正行動版側邊欄遮擋、黑畫面、標題擠壓、圖表導覽索引與年度版面問題。
 - 修正並補齊多個 Gemini、Claude、GPT 與 GPT-OSS 模型的定價規則。
 
-[未發行]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.37...HEAD
+[未發行]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.38...HEAD
+[10.0.38]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.37...v10.0.38
 [10.0.37]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.36...v10.0.37
 [10.0.36]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.35...v10.0.36
 [10.0.35]: https://github.com/fun-ed/TokenUsageInsights/compare/v10.0.34...v10.0.35
