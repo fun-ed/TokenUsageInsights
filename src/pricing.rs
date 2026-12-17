@@ -1652,6 +1652,20 @@ mod tests {
     }
 
     #[test]
+    fn gpt_6_3_astra_uses_packaged_pricing_at_prompt_boundary() {
+        let rules: Vec<_> = load_pricing_rules()
+            .into_iter()
+            .filter(|rule| !rule.model_name.starts_with(MODELS_DEV_RULE_PREFIX))
+            .collect();
+        for (cache, expected) in [(172_000, 4.8688), (172_001, 7.737_600_8)] {
+            let cost =
+                calculate_usage_cost(&rules, Some("gpt-6.3-astra"), 100_000, 100_000, cache, 0, 0)
+                    .unwrap();
+            assert!((cost - expected).abs() < 1e-9, "cache={cache}, cost={cost}");
+        }
+    }
+
+    #[test]
     fn gpt_6_1_models_use_packaged_pricing_at_prompt_boundaries() {
         let rules: Vec<_> = load_pricing_rules()
             .into_iter()
