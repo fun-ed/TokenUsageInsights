@@ -60,6 +60,13 @@ GitHub Actions workflows are intentionally absent. Build, verify, and upload rel
 - Devin CLI reads `~/.local/share/devin/cli/sessions.db` read-only (`XDG_DATA_HOME` is respected; `DEVIN_DIR` overrides the root). Use local per-call usage and model/effort metadata, preserve source identity and request/message deduplication, and never call Devin cloud APIs or infer cost from source USD/ACU; unknown models remain unpriced.
 
 
+## Repair the local transcript search index
+
+- For `malformed inverted index for FTS5 table main.search_documents_fts`, follow [Rebuild the transcript search index](../../../README.md#rebuild-the-transcript-search-index). Confirm the service's effective `INSIGHTS_DIR` and get approval before stopping it or rebuilding. A release or a `reset` request alone does not authorize this repair.
+- Check `src/session_search.rs` for the external content table and tokenizer. Stop all writers and verify that the old process released the database before copying the entire private `search-index` directory. Keep the backup outside the repository. Never log transcript snippets or replace `token_usage_insights.db` during this repair.
+- Compare `search_documents` and `search_indexed_files` counts before restarting sync. Require the FTS5 `integrity-check` with `rank=1` and an `ok` result from `PRAGMA quick_check`. If validation fails, preserve the failed copy and restore the complete backup with the service stopped.
+- After restart, verify a loopback `/api/all/search` query with at least three characters and a known match. Shorter queries bypass FTS5. Report counts and service status only.
+
 ## Verification and delivery
 
 For Rust changes, run a focused test first, then `TMPDIR=/private/tmp cargo test`, `TMPDIR=/private/tmp cargo clippy --all-targets --all-features -- -D warnings`, and the relevant release build when shipping a binary.

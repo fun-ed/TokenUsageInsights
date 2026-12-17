@@ -170,6 +170,56 @@ The default `cache` mode clears eligible sync cursors and syncs again while pres
 
 Moving the same Antigravity or Copilot transcripts to a different root can count their usage twice because both roots are tracked separately. Use `sources --verbose` to find the old root and preview its cleanup with `reset --agent <name> --mode rows --source-dir <old-root> --dry-run`. An unregistered path with no matching usage exits with status 1.
 
+### Rebuild the transcript search index
+
+If SQLite reports `malformed inverted index for FTS5 table main.search_documents_fts`, rebuild the full-text index from the existing `search_documents` rows. This keeps the original transcripts and usage database intact. It cannot recover missing documents.
+
+1. Check the server's `INSIGHTS_DIR` (default `~/.token-usage-insights`) and available space for a backup and temporary writes. Use SQLite 3.42 or later with FTS5 and the trigram tokenizer.
+2. Stop all dashboard processes using this directory. For a packaged user service, use the stop command below. Wait for the process to exit and release the database.
+3. Back up the entire `search-index` directory, including any `-wal` and `-shm` files, to a private location. Verify the copy before running SQL. The backup contains conversation text.
+
+| Service | Stop | Start |
+| --- | --- | --- |
+| macOS launchd | `launchctl bootout "gui/$(id -u)/com.tokenusageinsights"` | `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.tokenusageinsights.plist"` |
+| Linux systemd | `systemctl --user stop token-usage-insights.service` | `systemctl --user start token-usage-insights.service` |
+
+Run these checks in Bash with the same data directory as the server. Stop if any check fails.
+
+```bash
+db="${INSIGHTS_DIR:-$HOME/.token-usage-insights}/search-index/transcripts.db"
+(
+  set -e
+  test -f "$db" && test ! -L "$db" && test ! -L "${db%/*}" || exit 1
+  command -v lsof >/dev/null
+  if lsof "$db"; then exit 1; fi
+  backup=$(mktemp -d "$HOME/search-index-backup.XXXXXXXX")
+  cp -Rp "${db%/*}" "$backup/search-index"
+  diff -qr "${db%/*}" "$backup/search-index"
+  printf 'Verified backup in %s\n' "$backup"
+)
+```
+
+After verifying the backup, run the repair while the service remains stopped.
+
+```bash
+sqlite3 -bail "$db" <<'SQL'
+SELECT count(*) FROM search_documents;
+SELECT count(*) FROM search_indexed_files;
+PRAGMA secure_delete=ON;
+BEGIN IMMEDIATE;
+INSERT INTO search_documents_fts(search_documents_fts) VALUES('rebuild');
+INSERT INTO search_documents_fts(search_documents_fts,rank) VALUES('integrity-check',1);
+COMMIT;
+SELECT count(*) FROM search_documents;
+SELECT count(*) FROM search_indexed_files;
+PRAGMA quick_check;
+SQL
+```
+
+Both counts must stay unchanged and `quick_check` must return `ok`. The `rank=1` check compares the index with the document text. If a check fails, keep the server stopped, move the failed directory aside and restore the entire backup with owner-only directory permissions (`0700`). Never mix SQLite sidecar files from different copies.
+
+Start the server again. Use `⌘K` or `Ctrl+K` to search for a known phrase of at least three characters. Shorter searches bypass FTS5. The loopback endpoint `/api/all/search?q=example` searches user prompts by default.
+
 ### Custom model pricing
 
 Set `pricing.models` in `config.yaml`. Rates are in USD per million tokens. Explicit rates require `input` and `output`, and `cache_input` defaults to zero. A string aliases an existing model and inherits its pricing rules.
