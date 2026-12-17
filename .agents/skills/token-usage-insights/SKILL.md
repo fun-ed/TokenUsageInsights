@@ -1,6 +1,6 @@
 ---
 name: token-usage-insights
-description: Maintain TokenUsageInsights features, provider imports, dashboard reports, fork releases, or upstream synchronization. Use whenever changing this repository.
+description: Maintain TokenUsageInsights features, provider imports, dashboard reports, fork releases, or upstream synchronization. Diagnose local transcript search indexing and incremental sync. Use whenever changing this repository.
 ---
 
 # TokenUsageInsights Project Skill
@@ -65,7 +65,22 @@ GitHub Actions workflows are intentionally absent. Build, verify, and upload rel
 - For `malformed inverted index for FTS5 table main.search_documents_fts`, follow [Rebuild the transcript search index](../../../README.md#rebuild-the-transcript-search-index). Confirm the service's effective `INSIGHTS_DIR` and get approval before stopping it or rebuilding. A release or a `reset` request alone does not authorize this repair.
 - Check `src/session_search.rs` for the external content table and tokenizer. Stop all writers and verify that the old process released the database before copying the entire private `search-index` directory. Keep the backup outside the repository. Never log transcript snippets or replace `token_usage_insights.db` during this repair.
 - Compare `search_documents` and `search_indexed_files` counts before restarting sync. Require the FTS5 `integrity-check` with `rank=1` and an `ok` result from `PRAGMA quick_check`. If validation fails, preserve the failed copy and restore the complete backup with the service stopped.
-- After restart, verify a loopback `/api/all/search` query with at least three characters and a known match. Shorter queries bypass FTS5. Report counts and service status only.
+- After restart, check incremental sync separately from the offline rebuild. Counts can change as new documents arrive and stale entries are removed.
+
+### Check incremental search sync
+
+Use the configured loopback port and a known user-prompt match of at least three characters. Shorter queries bypass FTS5. Keep transcript text out of logs.
+
+```bash
+curl -fsS --get "http://127.0.0.1:${PORT:-3003}/api/all/search" \
+  --data-urlencode 'q=TokenUsageInsights' --data 'limit=1' | jq -e '{index_status, total_matches}'
+```
+
+- Each background pass resets the counter and refreshes the total. Record the time and PID with each observation. A new pass after completion can start near zero with a different total.
+- `sync_search_index_with_cancel` increments `indexed_sessions` at loop entry, even for skipped files. Recent sessions run first. Changed sessions can take much longer than unchanged ones, so avoid extrapolating an ETA from early counts. At `indexed_sessions == total_sessions`, the last session or stale-document cleanup can still be running.
+- For the observed pass, confirm `indexing` returns to `false`, counts match, and the known query succeeds. `SearchIndexGuard` also clears the flag on error or cancellation. Check the service's stderr for `背景搜尋索引同步失敗` and check for restarts. `update.log` tracks software updates. An idle `0/0` alone cannot confirm a completed pass.
+- If progress stalls, identify the current PID and sample the live process (`sample "$pid" 5` on macOS). Look for `sqlite3Fts5StorageDelete`, `fts5FlushSecureDelete` and merge frames. Compare WAL size and modification time across observations with `lsof` and `stat`. SQLite can reuse WAL space. `iostat` measures device activity across processes.
+- A secure-delete stack alone cannot establish that a rebuild caused a slowdown. Compare equivalent runs before recommending `merge`, `optimize` or `automerge` changes. Preserve secure deletion. Obtain approval and verify a fresh backup before any further repair. Remove temporary profiles after review and honor requested backup cleanup after validation.
 
 ## Verification and delivery
 
